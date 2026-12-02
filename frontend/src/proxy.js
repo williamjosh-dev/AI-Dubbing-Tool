@@ -45,7 +45,8 @@ export async function proxy(request) {
     },
   });
 
-  const { data: { claims }, error } = await supabase.auth.getClaims();
+  const { data, error } = await supabase.auth.getClaims();
+  const claims = data?.claims;
   if (error && error.status >= 500) {
     console.error('Supabase session validation failed:', error.message);
     return NextResponse.json({ error: 'Authentication service is unavailable.' }, { status: 503 });
