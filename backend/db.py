@@ -1,10 +1,14 @@
 import os
 from datetime import datetime
-from sqlalchemy import create_engine, Column, String, DateTime, Integer, Text, Float
+from sqlalchemy import create_engine, Column, String, DateTime, Integer, Text, Float, inspect, text
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker
 
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://user:password@localhost/ai_dubbing")
+if DATABASE_URL.startswith("postgres://"):
+    DATABASE_URL = f"postgresql+psycopg2://{DATABASE_URL.removeprefix('postgres://')}"
+elif DATABASE_URL.startswith("postgresql://"):
+    DATABASE_URL = f"postgresql+psycopg2://{DATABASE_URL.removeprefix('postgresql://')}"
 
 engine = create_engine(DATABASE_URL, pool_pre_ping=True)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
@@ -21,6 +25,7 @@ class Job(Base):
     audio_url = Column(String(500), nullable=True)
     video_url = Column(String(500), nullable=True)
     transcript_url = Column(String(500), nullable=True)
+    user_id = Column(String(36), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
@@ -54,6 +59,16 @@ class BetaToken(Base):
 def init_db():
     """Create tables if they don't exist."""
     Base.metadata.create_all(bind=engine)
+    with engine.begin() as connection:
+        columns = {column["name"] for column in inspect(connection).get_columns("jobs")}
+        if engine.dialect.name == "postgresql":
+            connection.execute(text("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS user_id VARCHAR(36)"))
+            connection.execute(text("CREATE INDEX IF NOT EXISTS ix_jobs_user_id ON jobs (user_id)"))
+        elif "user_id" not in columns:
+            connection.execute(text("ALTER TABLE jobs ADD COLUMN user_id VARCHAR(36)"))
+            connection.execute(text("CREATE INDEX ix_jobs_user_id ON jobs (user_id)"))
+        elif not inspect(connection).has_index("jobs", "ix_jobs_user_id"):
+            connection.execute(text("CREATE INDEX ix_jobs_user_id ON jobs (user_id)"))
 
 
 def get_db():

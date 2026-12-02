@@ -53,6 +53,10 @@
 }
 
 @layer components {
+  .auth-input {
+    @apply w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm text-slate-900 shadow-sm placeholder:text-slate-400 focus:border-violet-500 focus:outline-none focus:ring-2 focus:ring-violet-100;
+  }
+
   .page-shell {
     @apply mx-auto max-w-6xl space-y-8 px-6 py-10;
   }

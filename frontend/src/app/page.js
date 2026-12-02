@@ -40,8 +40,8 @@ export default function HomePage() {
           <a href="#features" className="transition hover:text-[var(--foreground)]">Why Voxa</a>
         </nav>
         <div className="flex items-center gap-2 sm:gap-3">
-          <Link href="/dashboard" className="rounded-full px-3 py-2 text-sm font-medium text-[var(--foreground)] transition hover:bg-black/5 sm:px-4">Log in</Link>
-          <Link href="/dubbing" className="inline-flex items-center gap-2 rounded-full bg-[var(--foreground)] px-4 py-2.5 text-sm font-medium text-white transition hover:bg-[var(--accent)] sm:px-5">Get started <ArrowRight size={15} /></Link>
+          <Link href="/sign-in" className="rounded-full px-3 py-2 text-sm font-medium text-[var(--foreground)] transition hover:bg-black/5 sm:px-4">Log in</Link>
+          <Link href="/sign-up" className="inline-flex items-center gap-2 rounded-full bg-[var(--foreground)] px-4 py-2.5 text-sm font-medium text-white transition hover:bg-[var(--accent)] sm:px-5">Get started <ArrowRight size={15} /></Link>
         </div>
       </header>
 

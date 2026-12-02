@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { ArrowLeft, CheckCircle2, Download, FileAudio2, FileVideo2, LoaderCircle, Sparkles, XCircle } from 'lucide-react';
 import { clearDubbingDraft, getDubbingDraft, upsertDashboardJob } from '../project-store';
+import { authFetch } from '../../auth-client';
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL || '';
 const ACTIVE_JOB_STORAGE_KEY = 'ai-dubbing-active-job';
@@ -32,7 +33,7 @@ function startJobPolling(jobId, { onStatus, onReview, onComplete, onFailure }) {
 
     const checkStatus = async () => {
         try {
-            const response = await fetch(`${API_BASE_URL}/api/status/${jobId}`);
+            const response = await authFetch(`${API_BASE_URL}/api/status/${jobId}`);
             let data;
             try {
                 data = await response.json();
@@ -215,7 +216,7 @@ export default function DubbingEditorPage() {
                     if (!uploadResponse.ok) throw new Error('The file upload to storage failed.');
 
                     setJobStatus('Creating your dubbing job...');
-                    const response = await fetch(`${API_BASE_URL}/api/dub-from-storage`, {
+                    const response = await authFetch(`${API_BASE_URL}/api/dub-from-storage`, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({
@@ -292,7 +293,7 @@ export default function DubbingEditorPage() {
         setIsReviewReady(false);
         setJobStatus('Creating a new voice track from your edited text...');
         try {
-            const response = await fetch(`${API_BASE_URL}/api/jobs/${jobId}/generate-tts`, {
+            const response = await authFetch(`${API_BASE_URL}/api/jobs/${jobId}/generate-tts`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({

@@ -72,6 +72,17 @@ Final outputs are returned to the application and made available for download.
 - FastAPI: backend orchestration
 - Cloud storage + worker pipeline: job handling and delivery
 
+## Authentication setup
+
+Sign-up and sign-in use Supabase Auth. Configure these variables in the frontend deployment:
+
+- `NEXT_PUBLIC_SUPABASE_URL`
+- `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` (or the legacy `NEXT_PUBLIC_SUPABASE_ANON_KEY`)
+
+Configure `SUPABASE_URL` in the FastAPI/Modal environment as well. If the Supabase project still signs JWTs with the legacy `HS256` secret, also configure `SUPABASE_JWT_SECRET`; asymmetric `ES256`/`RS256` signing keys are verified using Supabase's public JWKS endpoint. Keep `SUPABASE_SERVICE_ROLE_KEY` server-side only.
+
+The backend adds a nullable `user_id` to existing jobs during startup. New jobs are associated with the verified Supabase user, and status/edit endpoints only return that user's jobs. Existing jobs without an owner remain inaccessible through those endpoints.
+
 ## Commercial beta status
 
 This project is a beta commercial application. It is intended for controlled production evaluation, deployment, and operational use, with outputs suitable for teams that require a practical dubbing workflow without a manual editing pipeline.

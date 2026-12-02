@@ -19,6 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from backend.auth import get_current_user
 from backend.db import BetaToken, Feedback, Job, SessionLocal, get_db, init_db
 from backend.pipeline import AudioTranslationPipeline
 from backend.storage import download_r2_file, upload_public_file, upload_r2_file
@@ -82,7 +83,6 @@ app.add_middleware(
 )
 
 app.mount("/outputs", StaticFiles(directory=str(OUTPUT_DIR)), name="outputs")
-
 
 def normalize_language(value: str, default: str) -> str:
     normalized = (value or "").strip().lower()
@@ -464,6 +464,7 @@ def dub_audio(
     outputFormat: str = Form("wav"),
     enhanceAudio: str = Form("off"),
     betaToken: Optional[str] = Form(None),
+    current_user: dict = Depends(get_current_user),
 ) -> dict:
     if not audioFile.filename:
         raise HTTPException(status_code=400, detail="A file name is required.")
@@ -510,7 +511,7 @@ def dub_audio(
     db = SessionLocal()
     job = None
     try:
-        job = Job(job_id=job_id, status="queued")
+        job = Job(job_id=job_id, status="queued", user_id=current_user["sub"])
         db.add(job)
         db.commit()
         if BETA_ACCESS_REQUIRED:
@@ -586,6 +587,7 @@ def dub_audio(
 def dub_from_storage(
     payload: DubJobRequest,
     background_tasks: BackgroundTasks,
+    current_user: dict = Depends(get_current_user),
 ) -> dict:
     """Create a job after the browser has uploaded the source directly to R2."""
     if not is_ffmpeg_available():
@@ -594,6 +596,8 @@ def dub_from_storage(
         raise HTTPException(status_code=400, detail="Unsupported file type.")
     if BETA_ACCESS_REQUIRED and not payload.betaToken:
         raise HTTPException(status_code=401, detail="A beta access token is required.")
+    if not payload.objectKey.startswith(f"uploads/{current_user['sub']}/"):
+        raise HTTPException(status_code=403, detail="This uploaded file does not belong to your account.")
 
     job_id = uuid.uuid4().hex[:12]
     original_ext = payload.filename.rsplit(".", 1)[1].lower()
@@ -620,7 +624,7 @@ def dub_from_storage(
     db = SessionLocal()
     job = None
     try:
-        job = Job(job_id=job_id, status="queued")
+        job = Job(job_id=job_id, status="queued", user_id=current_user["sub"])
         db.add(job)
         db.commit()
         if BETA_ACCESS_REQUIRED:
@@ -739,8 +743,12 @@ def generate_tts(
     payload: GenerateTTSRequest,
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
 ) -> dict:
-    job = db.query(Job).filter(Job.job_id == job_id).first()
+    job = db.query(Job).filter(
+        Job.job_id == job_id,
+        Job.user_id == current_user["sub"],
+    ).first()
     if not job:
         raise HTTPException(status_code=404, detail="Dubbing job not found.")
     output_format = normalize_output_format(payload.outputFormat)
@@ -773,8 +781,15 @@ def generate_tts(
     return {"jobId": job_id, "status": "processing"}
 
 @app.get("/api/status/{job_id}")
-def get_job_status(job_id: str, db: Session = Depends(get_db)) -> dict:
-    job = db.query(Job).filter(Job.job_id == job_id).first()
+def get_job_status(
+    job_id: str,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+) -> dict:
+    job = db.query(Job).filter(
+        Job.job_id == job_id,
+        Job.user_id == current_user["sub"],
+    ).first()
     if not job:
         raise HTTPException(status_code=404, detail="Job not found.")
     translated_segments = []

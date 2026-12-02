@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { Upload, Clock, Cpu, FileDown, Search, MoreVertical } from 'lucide-react';
 import { getDashboardJobs, upsertDashboardJob } from '../dubbing/project-store';
+import { authFetch } from '../auth-client';
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL || '';
 
@@ -74,7 +75,7 @@ export default function DashboardPage() {
       const savedJobs = getDashboardJobs();
       await Promise.all(savedJobs.filter((job) => job.jobId).map(async (job) => {
         try {
-          const response = await fetch(`${API_BASE_URL}/api/status/${job.jobId}`);
+          const response = await authFetch(`${API_BASE_URL}/api/status/${job.jobId}`);
           if (!response.ok) return;
           const data = await response.json();
           const status = data.status === 'completed'

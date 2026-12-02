@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import { createAuthServerClient } from '../../auth-server';
 
 const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
 const ALLOWED_EXTENSIONS = new Set([
@@ -25,6 +26,12 @@ function getR2Client() {
 
 export async function POST(request) {
     try {
+        const supabase = await createAuthServerClient();
+        const { data: { user }, error: authError } = await supabase.auth.getUser();
+        if (authError || !user) {
+            return Response.json({ detail: 'You must be signed in to upload files.' }, { status: 401 });
+        }
+
         const payload = await request.json();
         const filename = typeof payload.filename === 'string' ? payload.filename : '';
         const contentType = typeof payload.contentType === 'string'
@@ -46,7 +53,7 @@ export async function POST(request) {
         const bucket = process.env.R2_BUCKET_NAME;
         if (!bucket) throw new Error('R2_BUCKET_NAME is not configured.');
 
-        const objectKey = `uploads/${randomUUID()}.${extension}`;
+        const objectKey = `uploads/${user.id}/${randomUUID()}.${extension}`;
         const command = new PutObjectCommand({
             Bucket: bucket,
             Key: objectKey,
