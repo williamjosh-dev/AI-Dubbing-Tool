@@ -42,7 +42,7 @@ cpu_image = (
         "modal",
         "supabase",
         "sqlalchemy>=2.0",
-        "psycopg[binary]",
+        "psycopg2-binary",
         "deep-translator",
     )
     .add_local_dir(ROOT_DIR / "backend", remote_path="/root/backend")
