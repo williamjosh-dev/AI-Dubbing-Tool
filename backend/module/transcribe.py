@@ -183,6 +183,7 @@ def transcribe_audio_whisperx_full(
             device=device,
             compute_type=compute_type,
             language=language,
+            vad_method="silero",
         )
         result = model.transcribe(audio, batch_size=batch_size)
         raw_segments = result.get("segments", [])

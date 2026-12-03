@@ -22,7 +22,7 @@ function buildMediaUrl(path) {
     return API_BASE_URL ? `${API_BASE_URL}${path}` : path;
 }
 
-function startJobPolling(jobId, { onStatus, onReview, onComplete, onFailure }) {
+function startJobPolling(jobId, { onStatus, onComplete, onFailure }) {
     let isCancelled = false;
     let timeoutId;
     let consecutiveErrors = 0;
@@ -62,11 +62,6 @@ function startJobPolling(jobId, { onStatus, onReview, onComplete, onFailure }) {
                 onFailure(new Error(data.error || 'Dubbing processing failed on the backend.'));
                 return;
             }
-            if (data.status === 'awaiting_review') {
-                onReview?.(data.result);
-                return;
-            }
-
             onStatus(data.status);
             scheduleNextCheck();
         } catch (error) {
@@ -110,23 +105,12 @@ function getProcessingStage(status, isComplete) {
     return 1;
 }
 
-function formatTimestamp(seconds) {
-    const totalSeconds = Math.max(0, Math.floor(Number(seconds) || 0));
-    const minutes = Math.floor(totalSeconds / 60).toString().padStart(2, '0');
-    const remainingSeconds = (totalSeconds % 60).toString().padStart(2, '0');
-    return `${minutes}:${remainingSeconds}`;
-}
-
 export default function DubbingEditorPage() {
     const [draft, setDraft] = useState(null);
-    const [jobId, setJobId] = useState('');
     const [jobStatus, setJobStatus] = useState('Preparing your editor...');
     const [result, setResult] = useState(null);
-    const [editedSegments, setEditedSegments] = useState([]);
-    const [isReviewReady, setIsReviewReady] = useState(false);
     const [error, setError] = useState('');
     const [isWorking, setIsWorking] = useState(true);
-    const [isGeneratingTts, setIsGeneratingTts] = useState(false);
 
     useEffect(() => {
         let stopPolling;
@@ -135,10 +119,8 @@ export default function DubbingEditorPage() {
 
         if (savedDraft) setDraft(savedDraft);
 
-        const handleComplete = (jobResult, completedJobId = jobId) => {
+        const handleComplete = (jobResult, completedJobId) => {
             setResult(jobResult);
-            setIsReviewReady(false);
-            setEditedSegments(jobResult?.translatedSegments || []);
             setJobStatus('Your dub is ready.');
             setIsWorking(false);
             if (savedDraft?.clientJobId) {
@@ -152,7 +134,7 @@ export default function DubbingEditorPage() {
             window.localStorage.removeItem(ACTIVE_JOB_STORAGE_KEY);
             clearDubbingDraft();
         };
-        const handleFailure = (jobError, failedJobId = jobId) => {
+        const handleFailure = (jobError, failedJobId) => {
             setError(jobError instanceof Error ? jobError.message : 'Dubbing processing failed.');
             setJobStatus('The job could not be completed.');
             setIsWorking(false);
@@ -170,24 +152,8 @@ export default function DubbingEditorPage() {
         if (activeJob) {
             setJobStatus('Restoring your dubbing job...');
             const savedJobId = JSON.parse(activeJob).jobId;
-            setJobId(savedJobId);
             stopPolling = startJobPolling(savedJobId, {
                 onStatus: (status) => setJobStatus(`Status: ${status}...`),
-                onReview: (reviewResult) => {
-                    setResult(null);
-                    setIsReviewReady(true);
-                    setEditedSegments(reviewResult?.translatedSegments || []);
-                    setJobStatus('Your translation is ready for review.');
-                    setIsWorking(false);
-                    if (savedDraft?.clientJobId) {
-                        upsertDashboardJob({
-                            id: savedDraft.clientJobId,
-                            jobId: savedJobId,
-                            status: 'Awaiting review',
-                            progress: 90,
-                        });
-                    }
-                },
                 onComplete: (jobResult) => handleComplete(jobResult, savedJobId),
                 onFailure: (jobError) => handleFailure(jobError, savedJobId),
             });
@@ -235,7 +201,6 @@ export default function DubbingEditorPage() {
                     if (!response.ok) throw new Error(formatError(data));
 
                     window.localStorage.setItem(ACTIVE_JOB_STORAGE_KEY, JSON.stringify({ jobId: data.jobId }));
-                    setJobId(data.jobId);
                     if (savedDraft.clientJobId) {
                         upsertDashboardJob({
                             id: savedDraft.clientJobId,
@@ -276,56 +241,8 @@ export default function DubbingEditorPage() {
     const audioUrl = buildMediaUrl(result?.audioUrl);
     const videoUrl = buildMediaUrl(result?.videoUrl);
     const transcriptUrl = buildMediaUrl(result?.transcriptUrl);
-    const currentStage = isReviewReady ? processingSteps.length : getProcessingStage(jobStatus, Boolean(result));
-    const progressPercent = result ? 100 : isReviewReady ? 90 : Math.max(8, Math.round((currentStage / processingSteps.length) * 100));
-
-    const updateTranslatedSegment = (index, translated) => {
-        setEditedSegments((segments) => segments.map((segment, segmentIndex) => (
-            segmentIndex === index ? { ...segment, translated } : segment
-        )));
-    };
-
-    const handleGenerateTts = async () => {
-        if (!jobId || !editedSegments.length || isGeneratingTts) return;
-        setIsGeneratingTts(true);
-        setError('');
-        setResult(null);
-        setIsReviewReady(false);
-        setJobStatus('Creating a new voice track from your edited text...');
-        try {
-            const response = await authFetch(`${API_BASE_URL}/api/jobs/${jobId}/generate-tts`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    translatedSegments: editedSegments,
-                    outputFormat: draft?.selectedFormat || 'wav',
-                    targetLanguage: draft?.selectedTarget || 'en',
-                }),
-            });
-            const data = await response.json();
-            if (!response.ok) throw new Error(formatError(data));
-
-            startJobPolling(data.jobId, {
-                onStatus: (status) => setJobStatus(`Updating your dubbed audio: ${status}...`),
-                onComplete: (jobResult) => {
-                    setResult(jobResult);
-                    setIsReviewReady(false);
-                    setEditedSegments(jobResult.translatedSegments || editedSegments);
-                    setJobStatus('Your updated dub is ready.');
-                    setIsGeneratingTts(false);
-                },
-                onFailure: (jobError) => {
-                    setError(jobError instanceof Error ? jobError.message : 'Could not create the updated voice track.');
-                    setJobStatus('The updated voice track could not be created.');
-                    setIsGeneratingTts(false);
-                },
-            });
-        } catch (generationError) {
-            setError(generationError instanceof Error ? generationError.message : 'Could not create the updated voice track.');
-            setJobStatus('The updated voice track could not be created.');
-            setIsGeneratingTts(false);
-        }
-    };
+    const currentStage = getProcessingStage(jobStatus, Boolean(result));
+    const progressPercent = result ? 100 : Math.max(8, Math.round((currentStage / processingSteps.length) * 100));
 
     return (
         <main className="mx-auto max-w-5xl px-4 py-8 sm:px-6 lg:px-8">
@@ -343,9 +260,9 @@ export default function DubbingEditorPage() {
                                 {draft ? `${draft.selectedSource.toUpperCase()} to ${draft.selectedTarget.toUpperCase()} · ${draft.selectedFormat.toUpperCase()}` : 'Live job workspace'}
                             </p>
                         </div>
-                        <span className={`inline-flex items-center gap-2 rounded-full px-3 py-1.5 text-sm font-semibold ${error ? 'bg-red-400/15 text-red-200' : result || isReviewReady ? 'bg-emerald-400/15 text-emerald-200' : 'bg-indigo-400/15 text-indigo-200'}`}>
-                            {error ? <XCircle className="h-4 w-4" /> : result || isReviewReady ? <CheckCircle2 className="h-4 w-4" /> : <LoaderCircle className="h-4 w-4 animate-spin" />}
-                            {error ? 'Needs attention' : result ? 'Complete' : isReviewReady ? 'Review ready' : 'Working'}
+                        <span className={`inline-flex items-center gap-2 rounded-full px-3 py-1.5 text-sm font-semibold ${error ? 'bg-red-400/15 text-red-200' : result ? 'bg-emerald-400/15 text-emerald-200' : 'bg-indigo-400/15 text-indigo-200'}`}>
+                            {error ? <XCircle className="h-4 w-4" /> : result ? <CheckCircle2 className="h-4 w-4" /> : <LoaderCircle className="h-4 w-4 animate-spin" />}
+                            {error ? 'Needs attention' : result ? 'Complete' : 'Working'}
                         </span>
                     </div>
                 </div>
@@ -358,7 +275,7 @@ export default function DubbingEditorPage() {
                         <div>
                             <h2 className="text-xl font-semibold">{jobStatus}</h2>
                             <p className="mt-2 max-w-2xl text-sm leading-6 text-slate-400">
-                                {error || (result ? 'Your generated files are ready to preview and download.' : isReviewReady ? 'Review the translated lines, then generate the final voice track.' : 'This editor is handling the upload, transcription, translation, and voice generation.')}
+                                {error || (result ? 'Your generated files are ready to preview and download.' : 'This editor is handling the upload, transcription, translation, and voice generation.')}
                             </p>
                         </div>
                     </div>
@@ -400,55 +317,6 @@ export default function DubbingEditorPage() {
                             })}
                         </div>
                     </section>
-
-                    {editedSegments.length > 0 && (
-                        <section className="mt-6 rounded-2xl border border-white/10 bg-white/[0.04] p-5 sm:p-6">
-                            <div className="flex flex-wrap items-start justify-between gap-4">
-                                <div>
-                                    <p className="text-xs font-semibold uppercase tracking-[0.18em] text-indigo-300">Translation review</p>
-                                    <h2 className="mt-2 text-lg font-semibold text-white">Shape the words before the final voice</h2>
-                                    <p className="mt-2 max-w-2xl text-sm leading-6 text-slate-400">The translated lines are ready for your edits. Timestamps and original words stay locked so the new voice keeps the same timing.</p>
-                                </div>
-                                <span className="rounded-full bg-white/10 px-3 py-1.5 text-xs font-semibold text-slate-300">{editedSegments.length} timed lines</span>
-                            </div>
-
-                            <div className="mt-6 space-y-3">
-                                {editedSegments.map((segment, index) => (
-                                    <div key={`${segment.start}-${index}`} className="rounded-xl border border-white/10 bg-slate-950/40 p-4">
-                                        <div className="flex flex-wrap items-center justify-between gap-2">
-                                            <span className="text-xs font-semibold tabular-nums text-indigo-300">
-                                                {formatTimestamp(segment.start)} - {formatTimestamp(segment.end)}
-                                            </span>
-                                            <span className="text-xs text-slate-500">Original words cannot be changed</span>
-                                        </div>
-                                        <p className="mt-3 rounded-lg bg-white/[0.04] px-3 py-2 text-sm leading-5 text-slate-400">{segment.text || 'No original text available.'}</p>
-                                        <label className="mt-3 block">
-                                            <span className="mb-2 block text-xs font-semibold uppercase tracking-[0.14em] text-emerald-300">Translated text</span>
-                                            <textarea
-                                                value={segment.translated || ''}
-                                                onChange={(event) => updateTranslatedSegment(index, event.target.value)}
-                                                rows={2}
-                                                className="w-full resize-y rounded-lg border border-emerald-300/20 bg-slate-900 px-3 py-2.5 text-sm leading-6 text-white placeholder:text-slate-600 focus:border-emerald-300 focus:outline-none focus:ring-2 focus:ring-emerald-300/20"
-                                            />
-                                        </label>
-                                    </div>
-                                ))}
-                            </div>
-
-                            <div className="mt-6 flex flex-wrap items-center justify-between gap-4 border-t border-white/10 pt-5">
-                                <p className="text-sm text-slate-400">Your edited lines will be used to create the new voice track.</p>
-                                <button
-                                    type="button"
-                                    onClick={handleGenerateTts}
-                                    disabled={isGeneratingTts || isWorking}
-                                    className="inline-flex items-center gap-2 rounded-xl bg-emerald-400 px-4 py-3 text-sm font-bold text-slate-950 transition hover:bg-emerald-300 disabled:cursor-not-allowed disabled:opacity-50"
-                                >
-                                    {isGeneratingTts && <LoaderCircle className="h-4 w-4 animate-spin" />}
-                                    {isGeneratingTts ? 'Generating new voice...' : 'Generate TTS from edited text'}
-                                </button>
-                            </div>
-                        </section>
-                    )}
 
                     {result && (
                         <section className="mt-8 rounded-2xl border border-emerald-300/20 bg-emerald-400/[0.06] p-5 sm:p-6">

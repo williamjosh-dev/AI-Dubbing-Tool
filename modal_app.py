@@ -64,9 +64,9 @@ l4_image = (
     
     # Base PyTorch Stack (CUDA 12.1)
     .pip_install(
-        "torch==2.4.0",
-        "torchaudio==2.4.0",
-        "torchvision==0.19.0",
+        "torch==2.1.2",
+        "torchaudio==2.1.2",
+        "torchvision==0.16.2",
         index_url="https://download.pytorch.org/whl/cu121",
     )
     # Core Transformers & Whisper stack
@@ -464,11 +464,14 @@ def process_gpu_pipeline(
 
         # Diagnose the actual files produced by Demucs
         original = AudioSegment.from_file(audio_path)
+        vocals = AudioSegment.from_file(vocals_path)
         background = AudioSegment.from_file(background_path)
 
         print(f"[AUDIO] Original duration: {len(original)} ms")
+        print(f"[AUDIO] Vocals duration: {len(vocals)} ms")
         print(f"[AUDIO] Background duration: {len(background)} ms")
         print(f"[AUDIO] Original RMS: {original.dBFS:.2f} dBFS")
+        print(f"[AUDIO] Vocals RMS: {vocals.dBFS:.2f} dBFS")
         print(f"[AUDIO] Background RMS: {background.dBFS:.2f} dBFS")
 
         target_transcription_audio = vocals_path
@@ -491,8 +494,23 @@ def process_gpu_pipeline(
         batch_size=int(os.getenv("WHISPER_BATCH_SIZE", "4")),
         enable_diarization=True,
     )
+    if not segments and separate_stems:
+        print(f"[{job_id}] No speech found in isolated vocals; retrying original audio")
+        target_transcription_audio = audio_path
+        segments = transcribe_audio_whisperx_full(
+            audio_path,
+            src_lang,
+            device="cuda",
+            model_name="large-v3",
+            compute_type=os.getenv("WHISPER_COMPUTE_TYPE", "float16"),
+            batch_size=int(os.getenv("WHISPER_BATCH_SIZE", "4")),
+            enable_diarization=True,
+        )
     if not segments:
-        raise RuntimeError("WhisperX returned no speech segments")
+        raise RuntimeError(
+            "WhisperX found no speech in the audio. Check that the source contains "
+            "audible speech and that the selected language is correct."
+        )
 
     MODEL_VOLUME.commit()
     gc.collect()
@@ -510,11 +528,7 @@ def process_gpu_pipeline(
     # ---- 4. Voice Cloning references ----
     update_status("preparing_voice")
     print(f"[{job_id}] Zonos Voice Cloning - Preparing speaker references")
-    ref_source_path = (
-        vocals_path
-        if separate_stems and os.path.exists(vocals_path)
-        else audio_path
-    )
+    ref_source_path = target_transcription_audio
 
     source_audio = AudioSegment.from_file(ref_source_path)
     speaker_reference_paths: dict[str, str] = {}
@@ -697,12 +711,14 @@ def run_modal_job(
 
     job_id = str(job_id).replace("\x00", "").strip()
     job_name = str(job_name).replace("\x00", "").strip() or "dubbing"
+    is_edit = translated_segments is not None
     job_dir = Path(STORAGE_DIR) / job_id
     SHARED_VOLUME.reload()
 
     job_dir.mkdir(parents=True, exist_ok=True)
-    (job_dir / ".zonos-ready").unlink(missing_ok=True)
-    (job_dir / ".zonos-failed").unlink(missing_ok=True)
+    if not is_edit:
+        (job_dir / ".zonos-ready").unlink(missing_ok=True)
+        (job_dir / ".zonos-failed").unlink(missing_ok=True)
     
     db = SessionLocal()
     job = db.query(Job).filter(Job.job_id == job_id).first()
@@ -714,7 +730,6 @@ def run_modal_job(
         job.status = "processing"
         db.commit()
 
-        is_edit = translated_segments is not None
         if is_edit:
             source_candidates = list(job_dir.glob("input.*"))
             if not source_candidates:
@@ -730,7 +745,8 @@ def run_modal_job(
 
         zonos_worker_instance = generate_zonos_speech_worker()
         zonos_warmup_call = zonos_worker_instance.warmup.spawn(job_id)
-        if is_edit:
+
+        def generate_and_finish(segments: list[dict]) -> dict:
             zonos_warmup_call.get()
 
             job.status = "generating_speech"
@@ -743,7 +759,7 @@ def run_modal_job(
             for raw_path in job_dir.glob("raw_seg_*.wav"):
                 raw_path.unlink()
 
-            for index, segment in enumerate(translated_segments):
+            for index, segment in enumerate(segments):
                 translated_text = str(segment.get("translated", "")).strip()
                 if not translated_text:
                     continue
@@ -764,14 +780,14 @@ def run_modal_job(
                 )
 
             (job_dir / "translated_segments.json").write_text(
-                json.dumps(translated_segments), encoding="utf-8"
+                json.dumps(segments), encoding="utf-8"
             )
             SHARED_VOLUME.commit()
 
             job.status = "assembling"
             db.commit()
             result = assemble_and_finish_container.remote(
-                job_id, source_path, translated_segments, "", is_video, output_format
+                job_id, source_path, segments, "", is_video, output_format
             )
             job.audio_url = result["audio_url"]
             job.video_url = result["video_url"]
@@ -792,9 +808,9 @@ def run_modal_job(
                 "downloadUrl": job.download_url,
             }
 
-                # -------------------------------------------------------------
-        # STANDARD INFERENCE PIPELINE BRANCH (when is_edit is False)
-        # -------------------------------------------------------------
+        if is_edit:
+            return generate_and_finish(translated_segments)
+
         job.status = "extracting_audio"
         db.commit()
         working_audio_path = extract_audio_container.remote(job_id, source_path)
@@ -811,19 +827,9 @@ def run_modal_job(
             separate_stems=enhance_audio,
         )
 
-        # Both calls run concurrently: the pipeline writes .zonos-ready,
-        # while the Zonos worker waits for that marker. Await the pipeline
-        # first so a pipeline failure reaches the exception handler promptly.
         gpu_results = gpu_pipeline_call.get()
-        zonos_warmup_call.get()
 
-        job.status = "ready_for_review"
-        db.commit()
         translated_segments = gpu_results["translated_segments"]
-        (job_dir / "translated_segments.json").write_text(
-            json.dumps(translated_segments),
-            encoding="utf-8",
-        )
         transcript_path = job_dir / f"{job_id}_transcript.txt"
         transcript_path.write_text(
             "\n".join(
@@ -836,12 +842,7 @@ def run_modal_job(
         SHARED_VOLUME.commit()
         output_uploader = upload_r2_file if os.getenv("R2_BUCKET_NAME") else upload_public_file
         job.transcript_url = output_uploader(transcript_path, job_id, "transcript")
-        job.status = "awaiting_review"
-        db.commit()
-        return {
-            "status": "awaiting_review",
-            "translatedSegments": translated_segments,
-        }
+        return generate_and_finish(translated_segments)
     except Exception as exc:
         if "zonos_warmup_call" in locals():
             (job_dir / ".zonos-failed").write_text(str(exc)[:500], encoding="utf-8")

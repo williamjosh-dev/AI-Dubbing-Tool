@@ -27,9 +27,17 @@ class DemucsBackend:
                 samplerate=self.model.samplerate,
                 channels=self.model.audio_channels,
             )
-            ref = wav.mean(0)
-            wav = (wav - ref.mean()) / ref.std()
-            wav = wav.to(self.device)
+            if wav.numel() == 0:
+                raise ValueError("Demucs received an empty audio stream.")
+            if not torch.isfinite(wav).all().item():
+                raise ValueError("Demucs received audio containing non-finite samples.")
+
+            mean = wav.mean()
+            std = wav.std(unbiased=False)
+            scale = std if std.item() > 1e-8 else torch.ones_like(std)
+            wav = ((wav - mean) / scale).to(self.device)
+            mean = mean.to(self.device)
+            scale = scale.to(self.device)
 
             with torch.no_grad():
                 sources = apply_model(
@@ -41,7 +49,7 @@ class DemucsBackend:
                     overlap=0.25,
                 )[0]
 
-            sources = sources * ref.std() + ref.mean()
+            sources = sources * scale + mean
             source_names = self.model.sources
             result_stems = {}
 
