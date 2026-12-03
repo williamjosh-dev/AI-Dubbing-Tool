@@ -249,7 +249,7 @@ zonos2_image = (
 app = modal.App("ai-dubbing-full-pipeline")
 
 @app.function(image=cpu_image, secrets=[modal.Secret.from_name("my-repo-secrets")])
-def create_beta_token(minutes: int = 3, expires_days: int = 7) -> str:
+def create_beta_token(minutes: int = 5, expires_days: int = 7) -> str:
     import hashlib
     import secrets
     from datetime import datetime, timedelta
@@ -276,7 +276,6 @@ def create_beta_token(minutes: int = 3, expires_days: int = 7) -> str:
 
     print(token)
     return token
-
 # -------------------------------------------------------------
 # STEP 1: CPU Worker - Audio Extraction
 # -------------------------------------------------------------
@@ -876,4 +875,4 @@ def fastapi_app():
     from backend.app import app as local_fastapi_app
     return local_fastapi_app
 
-# modal run modal_app.py::create_beta_token --minutes 3 --expires-days 7
+# modal run modal_app.py::create_beta_token --minutes 5 --expires-days 7

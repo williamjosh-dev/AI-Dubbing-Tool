@@ -8,7 +8,7 @@ from backend.db import BetaToken, SessionLocal, init_db
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Create a beta access token.")
-    parser.add_argument("--minutes", type=int, default=3, help="Total media minutes allowed.")
+    parser.add_argument("--minutes", type=int, default=5, help="Total media minutes allowed.")
     parser.add_argument("--expires-days", type=int, default=7, help="Days before the token expires.")
     args = parser.parse_args()
 

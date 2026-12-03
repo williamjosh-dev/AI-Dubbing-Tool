@@ -47,7 +47,7 @@ class BetaToken(Base):
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     token_hash = Column(String(64), unique=True, nullable=False, index=True)
-    allowed_seconds = Column(Float, nullable=False, default=180.0)
+    allowed_seconds = Column(Float, nullable=False, default=300.0)
     used_seconds = Column(Float, nullable=False, default=0.0)
     reserved_seconds = Column(Float, nullable=False, default=0.0)
     active_job_id = Column(String(12), nullable=True, unique=True)

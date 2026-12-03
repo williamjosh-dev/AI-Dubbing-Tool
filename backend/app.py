@@ -37,7 +37,7 @@ FEEDBACK_CATEGORIES = {"bug", "feature", "general"}
 EMAIL_PATTERN = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
 DISCORD_FEEDBACK_WEBHOOK_URL = os.getenv("DISCORD_FEEDBACK_WEBHOOK_URL")
 BETA_ACCESS_REQUIRED = os.getenv("BETA_ACCESS_REQUIRED", "1").lower() in {"1", "true", "yes", "on"}
-BETA_MAX_JOB_SECONDS = float(os.getenv("BETA_MAX_JOB_SECONDS", "90"))
+BETA_MAX_JOB_SECONDS = float(os.getenv("BETA_MAX_JOB_SECONDS", "300"))
 
 LANGUAGE_ALIASES = {
     "english": "en",
