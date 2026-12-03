@@ -1,5 +1,6 @@
 let activeDraft = null;
 const DASHBOARD_JOBS_STORAGE_KEY = 'ai-dubbing-dashboard-jobs';
+const ACTIVE_JOB_STORAGE_KEY = 'ai-dubbing-active-job';
 
 function readDashboardJobs() {
     if (typeof window === 'undefined') return [];
@@ -39,6 +40,18 @@ export function upsertDashboardJob(job) {
     const updatedJobs = [...jobs];
     updatedJobs[existingIndex] = { ...updatedJobs[existingIndex], ...job };
     writeDashboardJobs(updatedJobs);
+}
+
+export function dismissDashboardJob(job) {
+    if (typeof window === 'undefined') return;
+
+    const activeJob = window.localStorage.getItem(ACTIVE_JOB_STORAGE_KEY);
+    if (activeJob && JSON.parse(activeJob).jobId === job.jobId) {
+        window.localStorage.removeItem(ACTIVE_JOB_STORAGE_KEY);
+        clearDubbingDraft();
+    }
+
+    upsertDashboardJob({ id: job.id, status: 'Dismissed' });
 }
 
 export function getDashboardJobs() {
