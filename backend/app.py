@@ -37,8 +37,6 @@ FEEDBACK_CATEGORIES = {"bug", "feature", "general"}
 EMAIL_PATTERN = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
 DISCORD_FEEDBACK_WEBHOOK_URL = os.getenv("DISCORD_FEEDBACK_WEBHOOK_URL")
 BETA_ACCESS_REQUIRED = os.getenv("BETA_ACCESS_REQUIRED", "1").lower() in {"1", "true", "yes", "on"}
-BETA_MAX_JOB_SECONDS = float(os.getenv("BETA_MAX_JOB_SECONDS", "300"))
-
 LANGUAGE_ALIASES = {
     "english": "en",
     "en": "en",
@@ -217,12 +215,6 @@ def reserve_beta_token(db: Session, raw_token: str, job_id: str, duration_second
         raise HTTPException(status_code=403, detail="This beta access token has expired.")
     if token.active_job_id:
         raise HTTPException(status_code=409, detail="This beta token already has a job in progress.")
-    if duration_seconds > BETA_MAX_JOB_SECONDS:
-        raise HTTPException(
-            status_code=413,
-            detail=f"Beta uploads are limited to {int(BETA_MAX_JOB_SECONDS)} seconds per job.",
-        )
-
     remaining_seconds = token.allowed_seconds - token.used_seconds - token.reserved_seconds
     if duration_seconds > remaining_seconds + 0.01:
         raise HTTPException(
