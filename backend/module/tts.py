@@ -122,7 +122,6 @@ def generate_speech(
             speaker_embedding=speaker_embedding,
             clean_speaker_background=True,
             quality_values={"trailing_silence_s": 0.1},
-            fade_out_ms=25.0,
             text_normalization=True,
         )
         model.save_audio(result["audio"], str(output))
