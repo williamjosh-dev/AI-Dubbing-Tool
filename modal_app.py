@@ -530,6 +530,16 @@ def process_gpu_pipeline(
     print(f"[{job_id}] Zonos Voice Cloning - Preparing speaker references")
     ref_source_path = target_transcription_audio
 
+    def normalize_reference_clip(
+        clip: AudioSegment,
+        target_dbfs: float = -20.0,
+        max_peak_dbfs: float = -1.0,
+    ) -> AudioSegment:
+        if clip.dBFS == float("-inf"):
+            return clip
+        gain = min(target_dbfs - clip.dBFS, max_peak_dbfs - clip.max_dBFS)
+        return clip.apply_gain(gain)
+
     source_audio = AudioSegment.from_file(ref_source_path)
     speaker_reference_paths: dict[str, str] = {}
     for speaker in sorted({segment.get("speaker") for segment in segments if segment.get("speaker")}):
@@ -545,11 +555,15 @@ def process_gpu_pipeline(
                 break
         if len(speaker_audio) > 0:
             reference_path = job_dir / f"voice_reference_{speaker}.wav"
-            speaker_audio[:10_000].export(str(reference_path), format="wav")
+            reference_clip = normalize_reference_clip(speaker_audio[:10_000])
+            reference_clip.export(str(reference_path), format="wav")
             speaker_reference_paths[str(speaker)] = str(reference_path)
 
     default_reference_path = job_dir / "voice_reference.wav"
-    source_audio[: min(len(source_audio), 10_000)].export(
+    default_reference_clip = normalize_reference_clip(
+        source_audio[: min(len(source_audio), 10_000)]
+    )
+    default_reference_clip.export(
         str(default_reference_path), format="wav"
     )
     speaker_reference_paths.setdefault("default", str(default_reference_path))
@@ -582,6 +596,7 @@ def assemble_and_finish_container(
     output_format: str = "wav",
 ) -> dict:
     from pydub import AudioSegment
+    from pydub.generators import WhiteNoise
     if "/root" not in sys.path:
         sys.path.insert(0, "/root")
     from backend.storage import upload_public_file, upload_r2_file
@@ -603,25 +618,35 @@ def assemble_and_finish_container(
         print("[ASSEMBLY] WARNING: No background stem; using original audio")
 
     timeline = AudioSegment.silent(duration=len(base_audio)).overlay(base_audio)
+    room_tone = WhiteNoise().to_audio_segment(duration=len(timeline)).low_pass_filter(800)
+    if room_tone.dBFS != float("-inf"):
+        room_tone = room_tone.apply_gain(-50.0 - room_tone.dBFS)
+    timeline = timeline.overlay(room_tone)
 
     for i, seg in enumerate(translated_segments):
         raw_seg_file = os.path.join(job_dir, f"raw_seg_{i}.wav")
         if not os.path.exists(raw_seg_file):
             continue
 
+        start_ms = int(seg["start"] * 1000)
         target_dur_ms = int((seg["end"] - seg["start"]) * 1000)
         if target_dur_ms <= 0:
             continue
 
+        if i + 1 < len(translated_segments):
+            next_start_ms = int(translated_segments[i + 1]["start"] * 1000)
+            max_allowed_ms = max(target_dur_ms, next_start_ms - start_ms - 50)
+        else:
+            max_allowed_ms = max(target_dur_ms, len(timeline) - start_ms)
+
         seg_audio = AudioSegment.from_file(raw_seg_file)
         actual_dur_ms = len(seg_audio)
+        if actual_dur_ms <= 0:
+            continue
 
         stretched_file = os.path.join(job_dir, f"stretched_seg_{i}.wav")
-        if actual_dur_ms > 0:
-            # Keep the factor conservative so alignment does not make the voice unnatural.
-            tempo_factor = actual_dur_ms / target_dur_ms
-            tempo_factor = max(0.75, min(tempo_factor, 1.35))
-
+        if actual_dur_ms > max_allowed_ms:
+            tempo_factor = min(actual_dur_ms / max_allowed_ms, 1.35)
             atempo_cmd = [
                 "ffmpeg", "-y", "-i", raw_seg_file,
                 "-filter:a", f"atempo={tempo_factor:.3f}",
@@ -636,16 +661,19 @@ def assemble_and_finish_container(
                     f"FFmpeg atempo failed for segment {i}: {atempo_result.stderr}"
                 )
             processed_clip = AudioSegment.from_file(stretched_file)
-
-            # Keep every clip inside its WhisperX segment window after tempo processing.
-            if len(processed_clip) > target_dur_ms:
-                processed_clip = processed_clip[:target_dur_ms]
-            elif len(processed_clip) < target_dur_ms:
-                processed_clip += AudioSegment.silent(duration=target_dur_ms - len(processed_clip))
         else:
             processed_clip = seg_audio
 
-        timeline = timeline.overlay(processed_clip, position=int(seg["start"] * 1000))
+        if processed_clip.dBFS != float("-inf"):
+            gain = min(-18.0 - processed_clip.dBFS, -1.0 - processed_clip.max_dBFS)
+            processed_clip = processed_clip.apply_gain(gain)
+
+        processed_clip = processed_clip.fade_in(20).fade_out(30)
+
+        if len(processed_clip) > max_allowed_ms:
+            processed_clip = processed_clip[:max_allowed_ms].fade_out(30)
+
+        timeline = timeline.overlay(processed_clip, position=start_ms)
 
     timeline.export(final_audio_path, format=output_format)
 
