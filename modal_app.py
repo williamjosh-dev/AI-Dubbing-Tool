@@ -748,15 +748,77 @@ def run_modal_job(
         (job_dir / ".zonos-ready").unlink(missing_ok=True)
         (job_dir / ".zonos-failed").unlink(missing_ok=True)
     
-    db = SessionLocal()
-    job = db.query(Job).filter(Job.job_id == job_id).first()
-    if not job:
-        db.close()
-        raise RuntimeError(f"Job not found: {job_id}")
+    def ensure_job_exists() -> None:
+        db = SessionLocal()
+        try:
+            if not db.query(Job).filter(Job.job_id == job_id).first():
+                raise RuntimeError(f"Job not found: {job_id}")
+        finally:
+            db.close()
+
+    def update_job(
+        status: str | None = None,
+        transcript_url: str | None = None,
+    ) -> None:
+        db = SessionLocal()
+        try:
+            job = db.query(Job).filter(Job.job_id == job_id).first()
+            if not job:
+                raise RuntimeError(f"Job not found: {job_id}")
+            if status is not None:
+                job.status = status
+            if transcript_url is not None:
+                job.transcript_url = transcript_url
+            db.commit()
+        finally:
+            db.close()
+
+    def complete_job(result: dict) -> None:
+        db = SessionLocal()
+        try:
+            job = db.query(Job).filter(Job.job_id == job_id).first()
+            if not job:
+                raise RuntimeError(f"Job not found: {job_id}")
+            job.audio_url = result["audio_url"]
+            job.video_url = result["video_url"]
+            job.download_url = result["download_url"]
+            job.status = "completed"
+            db.commit()
+
+            settle_token = db.query(BetaToken).filter(
+                BetaToken.active_job_id == job_id
+            ).with_for_update().first()
+            if settle_token:
+                settle_token.used_seconds += settle_token.reserved_seconds
+                settle_token.reserved_seconds = 0
+                settle_token.active_job_id = None
+                db.commit()
+        finally:
+            db.close()
+
+    def fail_job(exc: Exception) -> None:
+        db = SessionLocal()
+        try:
+            job = db.query(Job).filter(Job.job_id == job_id).first()
+            if job:
+                job.status = "failed"
+                job.error = str(exc)[:500]
+                db.commit()
+
+            settle_token = db.query(BetaToken).filter(
+                BetaToken.active_job_id == job_id
+            ).with_for_update().first()
+            if settle_token:
+                settle_token.reserved_seconds = 0
+                settle_token.active_job_id = None
+                db.commit()
+        finally:
+            db.close()
+
+    ensure_job_exists()
 
     try:
-        job.status = "processing"
-        db.commit()
+        update_job(status="processing")
 
         if is_edit:
             source_candidates = list(job_dir.glob("input.*"))
@@ -767,8 +829,7 @@ def run_modal_job(
                 "mp4", "mov", "avi", "mkv", "webm"
             }
 
-        job.status = "starting_voice_worker"
-        db.commit()
+        update_job(status="starting_voice_worker")
         print(f"[{job_id}] Starting Modal job '{job_name}'")
 
         zonos_worker_instance = generate_zonos_speech_worker()
@@ -777,8 +838,7 @@ def run_modal_job(
         def generate_and_finish(segments: list[dict]) -> dict:
             zonos_warmup_call.get()
 
-            job.status = "generating_speech"
-            db.commit()
+            update_job(status="generating_speech")
             default_reference = str(job_dir / "voice_reference.wav")
             texts = []
             output_paths = []
@@ -812,39 +872,24 @@ def run_modal_job(
             )
             SHARED_VOLUME.commit()
 
-            job.status = "assembling"
-            db.commit()
+            update_job(status="assembling")
             result = assemble_and_finish_container.remote(
                 job_id, source_path, segments, "", is_video, output_format
             )
-            job.audio_url = result["audio_url"]
-            job.video_url = result["video_url"]
-            job.download_url = result["download_url"]
-            job.status = "completed"
-            db.commit()
-            settle_token = db.query(BetaToken).filter(
-                BetaToken.active_job_id == job_id
-            ).with_for_update().first()
-            if settle_token:
-                settle_token.used_seconds += settle_token.reserved_seconds
-                settle_token.reserved_seconds = 0
-                settle_token.active_job_id = None
-                db.commit()
+            complete_job(result)
             return {
-                "audioUrl": job.audio_url,
-                "videoUrl": job.video_url,
-                "downloadUrl": job.download_url,
+                "audioUrl": result["audio_url"],
+                "videoUrl": result["video_url"],
+                "downloadUrl": result["download_url"],
             }
 
         if is_edit:
             return generate_and_finish(translated_segments)
 
-        job.status = "extracting_audio"
-        db.commit()
+        update_job(status="extracting_audio")
         working_audio_path = extract_audio_container.remote(job_id, source_path)
 
-        job.status = "transcribing_and_translating"
-        db.commit()
+        update_job(status="transcribing_and_translating")
         
         # 1. Start the transcription process without blocking the Zonos warm-up.
         gpu_pipeline_call = process_gpu_pipeline.spawn(
@@ -869,24 +914,15 @@ def run_modal_job(
         )
         SHARED_VOLUME.commit()
         output_uploader = upload_r2_file if os.getenv("R2_BUCKET_NAME") else upload_public_file
-        job.transcript_url = output_uploader(transcript_path, job_id, "transcript")
+        transcript_url = output_uploader(transcript_path, job_id, "transcript")
+        update_job(transcript_url=transcript_url)
         return generate_and_finish(translated_segments)
     except Exception as exc:
         if "zonos_warmup_call" in locals():
             (job_dir / ".zonos-failed").write_text(str(exc)[:500], encoding="utf-8")
             SHARED_VOLUME.commit()
-        db.rollback()
-        job.status = "failed"
-        job.error = str(exc)[:500]
-        db.commit()
-        settle_token = db.query(BetaToken).filter(BetaToken.active_job_id == job_id).with_for_update().first()
-        if settle_token:
-            settle_token.reserved_seconds = 0
-            settle_token.active_job_id = None
-            db.commit()
+        fail_job(exc)
         raise
-    finally:
-        db.close()
 
 @app.function(
     image=cpu_image,

@@ -3,6 +3,7 @@ from datetime import datetime
 from sqlalchemy import create_engine, Column, String, DateTime, Integer, Text, Float, inspect, text
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import NullPool
 
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://user:password@localhost/ai_dubbing")
 if DATABASE_URL.startswith("postgres://"):
@@ -10,7 +11,7 @@ if DATABASE_URL.startswith("postgres://"):
 elif DATABASE_URL.startswith("postgresql://"):
     DATABASE_URL = f"postgresql+psycopg2://{DATABASE_URL.removeprefix('postgresql://')}"
 
-engine = create_engine(DATABASE_URL, pool_pre_ping=True)
+engine = create_engine(DATABASE_URL, pool_pre_ping=True, poolclass=NullPool)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
 
