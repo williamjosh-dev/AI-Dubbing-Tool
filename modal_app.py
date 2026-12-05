@@ -297,7 +297,7 @@ def extract_audio_container(job_id: str, video_path: str) -> str:
 
     cmd = [
         "ffmpeg", "-y", "-i", video_path,
-        "-vn", "-acodec", "pcm_s16le", "-ar", "16000", "-ac", "1",
+        "-vn", "-acodec", "pcm_s16le", "-ar", "44100", "-ac", "2",
         extracted_wav
     ]
     
@@ -366,6 +366,7 @@ class generate_zonos_speech_worker:
         output_path: str,
         reference_audio: str,
         language: str,
+        clean_speaker_background: bool = False,
     ):
         import os
 
@@ -383,6 +384,7 @@ class generate_zonos_speech_worker:
             output_path=output_path,
             reference_audio=reference_audio,
             language=language,
+            clean_speaker_background=clean_speaker_background,
         )
 
         print(f"[ZONOS] Generated: {output_path}")
@@ -436,6 +438,7 @@ def process_gpu_pipeline(
     vocals_path = str(job_dir / "isolated_vocals.wav")
     background_path = str(job_dir / "background_track.wav")
     target_transcription_audio = audio_path
+    reference_background_clean = False
 
     if separate_stems:
         update_status("separating_audio")
@@ -473,6 +476,7 @@ def process_gpu_pipeline(
         print(f"[AUDIO] Background RMS: {background.dBFS:.2f} dBFS")
 
         target_transcription_audio = vocals_path
+        reference_background_clean = True
         SHARED_VOLUME.commit()
 
         del demucs_worker
@@ -495,6 +499,7 @@ def process_gpu_pipeline(
     if not segments and separate_stems:
         print(f"[{job_id}] No speech found in isolated vocals; retrying original audio")
         target_transcription_audio = audio_path
+        reference_background_clean = False
         segments = transcribe_audio_whisperx_full(
             audio_path,
             src_lang,
@@ -574,11 +579,31 @@ def process_gpu_pipeline(
     return {
         "translated_segments": translated_segments,
         "speaker_reference_audios": speaker_reference_paths,
+        "speaker_reference_background_clean": reference_background_clean,
     }
 
 # -------------------------------------------------------------
 # STEP 3: Time-Stretch & Assembly
 # -------------------------------------------------------------
+def build_tts_polish_filter_chain(tempo_factor: float | None = None) -> str:
+    filters = []
+    if tempo_factor is not None and tempo_factor > 1.0:
+        filters.append(f"atempo={tempo_factor:.3f}")
+
+    filters.extend([
+        "highpass=f=85:poles=2",
+        "equalizer=f=240:t=q:w=1.4:g=-2.5",
+        "equalizer=f=160:t=q:w=1.2:g=1.5",
+        "equalizer=f=3200:t=q:w=1.2:g=2.5",
+        "equalizer=f=6500:t=q:w=1.6:g=-3.5",
+        "lowpass=f=14500:poles=2",
+        "acompressor=threshold=-18dB:ratio=3:attack=12:release=140:knee=4:makeup=1.5",
+        "aecho=0.8:0.88:12:0.12",
+        "alimiter=limit=0.95:attack=5:release=50",
+    ])
+    return ",".join(filters)
+
+
 @app.function(
     image=cpu_image,
     volumes={STORAGE_DIR: SHARED_VOLUME},
@@ -642,25 +667,25 @@ def assemble_and_finish_container(
         if actual_dur_ms <= 0:
             continue
 
-        stretched_file = os.path.join(job_dir, f"stretched_seg_{i}.wav")
+        tempo_factor = None
         if actual_dur_ms > max_allowed_ms:
             tempo_factor = min(actual_dur_ms / max_allowed_ms, 1.35)
-            atempo_cmd = [
-                "ffmpeg", "-y", "-i", raw_seg_file,
-                "-filter:a", f"atempo={tempo_factor:.3f}",
-                "-c:a", "pcm_s16le",
-                stretched_file,
-            ]
-            atempo_result = subprocess.run(
-                atempo_cmd, capture_output=True, check=False, text=True
+
+        processed_file = os.path.join(job_dir, f"processed_seg_{i}.wav")
+        polish_cmd = [
+            "ffmpeg", "-y", "-i", raw_seg_file,
+            "-filter:a", build_tts_polish_filter_chain(tempo_factor),
+            "-c:a", "pcm_s16le", "-ar", "44100",
+            processed_file,
+        ]
+        polish_result = subprocess.run(
+            polish_cmd, capture_output=True, check=False, text=True
+        )
+        if polish_result.returncode != 0 or not os.path.exists(processed_file):
+            raise RuntimeError(
+                f"FFmpeg TTS post-processing failed for segment {i}: {polish_result.stderr}"
             )
-            if atempo_result.returncode != 0 or not os.path.exists(stretched_file):
-                raise RuntimeError(
-                    f"FFmpeg atempo failed for segment {i}: {atempo_result.stderr}"
-                )
-            processed_clip = AudioSegment.from_file(stretched_file)
-        else:
-            processed_clip = seg_audio
+        processed_clip = AudioSegment.from_file(processed_file)
 
         if processed_clip.dBFS != float("-inf"):
             gain = min(-18.0 - processed_clip.dBFS, -1.0 - processed_clip.max_dBFS)
@@ -833,7 +858,10 @@ def run_modal_job(
         zonos_worker_instance = generate_zonos_speech_worker()
         zonos_warmup_call = zonos_worker_instance.warmup.spawn(job_id)
 
-        def generate_and_finish(segments: list[dict]) -> dict:
+        def generate_and_finish(
+            segments: list[dict],
+            speaker_reference_background_clean: bool = False,
+        ) -> dict:
             zonos_warmup_call.get()
 
             update_job(status="generating_speech")
@@ -842,6 +870,7 @@ def run_modal_job(
             output_paths = []
             reference_audios = []
             languages = []
+            clean_reference_flags = []
             for raw_path in job_dir.glob("raw_seg_*.wav"):
                 raw_path.unlink()
 
@@ -857,11 +886,16 @@ def run_modal_job(
                     str(speaker_reference if speaker_reference.exists() else default_reference)
                 )
                 languages.append(target_language)
+                clean_reference_flags.append(speaker_reference_background_clean)
 
             if texts:
                 list(
                     zonos_worker_instance.generate.map(
-                        texts, output_paths, reference_audios, languages
+                        texts,
+                        output_paths,
+                        reference_audios,
+                        languages,
+                        clean_reference_flags,
                     )
                 )
 
@@ -914,7 +948,10 @@ def run_modal_job(
         output_uploader = upload_r2_file if os.getenv("R2_BUCKET_NAME") else upload_public_file
         transcript_url = output_uploader(transcript_path, job_id, "transcript")
         update_job(transcript_url=transcript_url)
-        return generate_and_finish(translated_segments)
+        return generate_and_finish(
+            translated_segments,
+            gpu_results["speaker_reference_background_clean"],
+        )
     except Exception as exc:
         if "zonos_warmup_call" in locals():
             (job_dir / ".zonos-failed").write_text(str(exc)[:500], encoding="utf-8")

@@ -68,6 +68,7 @@ def generate_speech(
     voice_method: str | None = None,
     reference_audio: str | None = None,
     language: str = "en_us",
+    clean_speaker_background: bool = False,
 ) -> str:
     """Generate cloned speech with Zonos2 and save it as a WAV file."""
     if not text or not text.strip():
@@ -120,7 +121,8 @@ def generate_speech(
             ),
             language=norm_lang,
             speaker_embedding=speaker_embedding,
-            clean_speaker_background=True,
+            clean_speaker_background=clean_speaker_background,
+            accurate_mode=True,
             quality_values={"trailing_silence_s": 0.1},
             text_normalization=True,
         )
