@@ -317,14 +317,12 @@ def extract_audio_container(job_id: str, video_path: str) -> str:
     gpu="L4",
     max_containers=1,
     scaledown_window=5,
-    enable_memory_snapshot=True,
-    experimental_options={"enable_gpu_snapshot": True},
     volumes={"/root/models": MODEL_VOLUME, STORAGE_DIR: SHARED_VOLUME},
     secrets=[modal.Secret.from_name("my-repo-secrets")],
     timeout=1800,
 )
 class generate_zonos_speech_worker:
-    @modal.enter(snap=True)
+    @modal.enter()
     def setup(self):
         """Preload the model before snapshot creation and restore."""
         SHARED_VOLUME.reload()
